@@ -60,19 +60,33 @@ public class ListIngestionSourcesResolver
           input.getFilters() == null ? Collections.emptyList() : input.getFilters();
 
       // construct sort criteria, defaulting to systemCreated
-      final SortCriterion sortCriterion;
+      List<SortCriterion> sortCriteria;
 
       // if query is expecting to sort by something, use that
       final com.linkedin.datahub.graphql.generated.SortCriterion sortCriterionInput =
           input.getSort();
       if (sortCriterionInput != null) {
-        sortCriterion =
-            new SortCriterion()
-                .setField(sortCriterionInput.getField())
-                .setOrder(SortOrder.valueOf(sortCriterionInput.getSortOrder().name()));
+
+        if ((sortCriterionInput.getField()).equals("name")) {
+          sortCriteria =
+              List.of(
+                  new SortCriterion()
+                      .setField("type")
+                      .setOrder(SortOrder.valueOf(sortCriterionInput.getSortOrder().name())),
+                  new SortCriterion()
+                      .setField("name")
+                      .setOrder(SortOrder.valueOf(sortCriterionInput.getSortOrder().name())));
+        } else {
+          sortCriteria =
+              List.of(
+                  new SortCriterion()
+                      .setField(sortCriterionInput.getField())
+                      .setOrder(SortOrder.valueOf(sortCriterionInput.getSortOrder().name())));
+        }
+
       } else {
         // TODO: default to last executed
-        sortCriterion = null;
+        sortCriteria = null;
       }
 
       return GraphQLConcurrencyUtils.supplyAsync(
@@ -87,7 +101,7 @@ public class ListIngestionSourcesResolver
                       Constants.INGESTION_SOURCE_ENTITY_NAME,
                       query,
                       buildFilter(filters, Collections.emptyList()),
-                      sortCriterion != null ? List.of(sortCriterion) : null,
+                      sortCriteria,
                       start,
                       count);
 
