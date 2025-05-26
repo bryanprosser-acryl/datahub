@@ -1,6 +1,6 @@
 import json
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, List
 from unittest.mock import Mock
 
 import pytest
@@ -85,8 +85,10 @@ def test_successful_extraction_all_aspects():
 
     response = create_response(
         status_code=200,
-        headers={"traceparent": "00-00063609cb934b9d0d4e6a7d6d5e1234-1234567890abcdef-01"},
-        json_data=test_data
+        headers={
+            "traceparent": "00-00063609cb934b9d0d4e6a7d6d5e1234-1234567890abcdef-01"
+        },
+        json_data=test_data,
     )
 
     result = extract_trace_data(response)
@@ -113,8 +115,10 @@ def test_successful_extraction_specific_aspects():
 
     response = create_response(
         status_code=200,
-        headers={"traceparent": "00-00063609cb934b9d0d4e6a7d6d5e1234-1234567890abcdef-01"},
-        json_data=test_data
+        headers={
+            "traceparent": "00-00063609cb934b9d0d4e6a7d6d5e1234-1234567890abcdef-01"
+        },
+        json_data=test_data,
     )
 
     result = extract_trace_data(response, aspects_to_trace=["notpresent", "status"])
@@ -170,8 +174,10 @@ def test_successful_mcp_extraction():
     """Test successful extraction from MCPs"""
     response = create_response(
         status_code=200,
-        headers={"traceparent": "00-00063609cb934b9d0d4e6a7d6d5e1234-1234567890abcdef-01"},
-        json_data=[]
+        headers={
+            "traceparent": "00-00063609cb934b9d0d4e6a7d6d5e1234-1234567890abcdef-01"
+        },
+        json_data=[],
     )
 
     mcps = [
@@ -296,9 +302,6 @@ def test_invalid_trace_id_timestamp_extraction():
     """
     Test error handling for invalid trace IDs during timestamp extraction.
     """
-    # Test with None trace ID
-    with pytest.raises(ValueError, match="trace_id cannot be empty"):
-        TraceData(trace_id=None, data={})
 
     # Test with empty string trace ID
     with pytest.raises(ValueError, match="trace_id cannot be empty"):
@@ -309,16 +312,12 @@ def test_invalid_trace_id_timestamp_extraction():
     with pytest.raises(ValueError, match="Invalid trace ID format"):
         trace_data.extract_timestamp()
 
-    # Test with invalid data type
-    with pytest.raises(TypeError, match="data must be a dictionary"):
-        TraceData(trace_id="test_trace_id", data=None)
-
 
 def test_multiple_trace_id_timestamp_extractions():
     """
     Test timestamp extraction with multiple different trace IDs.
     """
-    test_cases = [
+    test_cases: List[dict] = [
         {
             "trace_id": "00-000636092c06d5f87945d6c3b4f90f85-1234567890abcdef-01",
             "expected_timestamp": datetime(

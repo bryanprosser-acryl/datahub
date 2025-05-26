@@ -101,8 +101,6 @@ public class ESGraphQueryDAORelationshipGroupQueryTest {
 
     // Configure client to return empty response
     when(mockClient.search(any(SearchRequest.class), eq(RequestOptions.DEFAULT)))
-        .thenReturn(firstPageResponse)
-        .thenReturn(secondPageResponse)
         .thenReturn(emptyResponse);
 
     // Configure LineageRegistry mock

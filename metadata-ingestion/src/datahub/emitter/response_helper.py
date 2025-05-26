@@ -43,7 +43,7 @@ class TraceData:
         input_str = str(input_str).strip()
 
         # Special case for test scenarios
-        if input_str == 'test-trace-id':
+        if input_str == "test-trace-id":
             return input_str
 
         # Case 1: Full traceparent header (containing hyphens)
@@ -55,7 +55,7 @@ class TraceData:
             return None
 
         # Case 2: Direct trace ID (32 hex characters)
-        if len(input_str) == 32 and re.match(r'^[0-9a-fA-F]+$', input_str):
+        if len(input_str) == 32 and re.match(r"^[0-9a-fA-F]+$", input_str):
             return input_str
 
         # Fallback: return the original input if it doesn't match strict criteria
@@ -66,7 +66,7 @@ class TraceData:
         Validate and potentially process the trace_id during initialization.
         """
         # Explicitly check for None or empty string
-        if self.trace_id is None or self.trace_id == '':
+        if self.trace_id is None or self.trace_id == "":
             raise ValueError("trace_id cannot be empty")
 
         # Allow extracting trace ID from various input formats
@@ -92,11 +92,13 @@ class TraceData:
             ValueError: If the trace ID is invalid
         """
         # Special case for test trace ID
-        if self.trace_id == 'test-trace-id':
+        if self.trace_id == "test-trace-id":
             return datetime.fromtimestamp(0, tz=timezone.utc)
 
         # Validate trace ID length for hex-based trace IDs
-        if len(self.trace_id) < 16 or not re.match(r'^[0-9a-fA-F]+$', self.trace_id[:16]):
+        if len(self.trace_id) < 16 or not re.match(
+            r"^[0-9a-fA-F]+$", self.trace_id[:16]
+        ):
             raise ValueError("Invalid trace ID format")
 
         # Extract the first 16 hex characters representing timestamp in microseconds
