@@ -74,9 +74,10 @@ export interface Props {
     tabs: Tab[];
     selectedTab?: string;
     onChange?: (selectedTabKey: string) => void;
+    destroyInactiveTabPane?: boolean;
 }
 
-export function Tabs({ tabs, selectedTab, onChange }: Props) {
+export function Tabs({ tabs, selectedTab, onChange, destroyInactiveTabPane }: Props) {
     const { TabPane } = AntTabs;
 
     function handleTabClick(key: string) {
@@ -86,7 +87,7 @@ export function Tabs({ tabs, selectedTab, onChange }: Props) {
     }
 
     return (
-        <StyledTabs activeKey={selectedTab} onChange={handleTabClick}>
+        <StyledTabs activeKey={selectedTab} onChange={handleTabClick} destroyInactiveTabPane={destroyInactiveTabPane}>
             {tabs.map((tab) => {
                 return (
                     <TabPane tab={<TabView tab={tab} />} key={tab.key}>

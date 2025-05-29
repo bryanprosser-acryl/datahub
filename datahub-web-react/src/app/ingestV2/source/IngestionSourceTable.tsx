@@ -2,14 +2,11 @@ import { Table } from '@components';
 import React from 'react';
 import styled from 'styled-components/macro';
 
-import {
-    ActionsColumn,
-    LastExecutionColumn,
-    NameColumn,
-    ScheduleColumn,
-    StatusColumn,
-} from '@app/ingestV2/source/IngestionSourceTableColumns';
-import { CLI_EXECUTOR_ID, getIngestionSourceStatus } from '@app/ingestV2/source/utils';
+import DateTimeColumn from '@app/ingestV2/shared/components/columns/DateTimeColumn';
+import { StatusColumn } from '@app/ingestV2/shared/components/columns/StatusColumn';
+import { CLI_EXECUTOR_ID } from '@app/ingestV2/shared/constants';
+import { ActionsColumn, NameColumn, ScheduleColumn } from '@app/ingestV2/source/IngestionSourceTableColumns';
+import { getIngestionSourceStatus } from '@app/ingestV2/source/utils';
 
 import { IngestionSource } from '@types';
 
@@ -61,18 +58,14 @@ function IngestionSourceTable({ sources, setFocusExecutionUrn, onExecute, onEdit
         {
             title: 'Last Run',
             key: 'lastRun',
-            render: (record) => <LastExecutionColumn time={record.lastExecTime ?? 0} />,
+            render: (record) => <DateTimeColumn time={record.lastExecTime ?? 0} placeholder={<>Never run</>} />,
             width: '15%',
         },
         {
             title: 'Status',
             key: 'status',
             render: (record) => (
-                <StatusColumn
-                    status={record.lastExecStatus}
-                    record={record}
-                    setFocusExecutionUrn={setFocusExecutionUrn}
-                />
+                <StatusColumn status={record.lastExecStatus} onClick={() => setFocusExecutionUrn(record.lastExecUrn)} />
             ),
             width: '15%',
         },
