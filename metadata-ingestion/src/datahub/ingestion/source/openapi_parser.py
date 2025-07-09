@@ -1,7 +1,7 @@
 import json
 import logging
 import re
-from typing import Any, Dict, Generator, List, Optional, Tuple
+from typing import Any, Dict, Generator, List, Optional, Tuple, Union
 
 import requests
 import yaml
@@ -169,7 +169,7 @@ def get_endpoints(sw_dict: dict) -> dict:
                 "method": method.upper(),
             }
 
-            example_data = check_for_api_example_data(base_res, p_k)
+            example_data = check_for_api_example_data(base_res, p_k, sw_dict)
             if example_data:
                 url_details[p_k]["data"] = example_data
 
@@ -180,14 +180,584 @@ def get_endpoints(sw_dict: dict) -> dict:
     return dict(sorted(url_details.items()))
 
 
-def check_for_api_example_data(base_res: dict, key: str) -> dict:
+def resolve_schema_reference(ref_path: str, sw_dict: dict) -> Optional[dict]:
     """
-    Try to determine if example data is defined for the endpoint, and return it
+    Resolve a schema reference, handling both internal and external references.
+    Supports both OpenAPI 3.x (components.schemas) and Swagger 2.0 (definitions).
+    """
+    if not ref_path:
+        return None
+
+    # Handle external references (http/https)
+    if ref_path.startswith(("http://", "https://")):
+        try:
+            import requests
+
+            response = requests.get(ref_path, timeout=10)
+            if response.status_code == 200:
+                return response.json()
+        except Exception as e:
+            logger.warning(f"Failed to fetch external schema reference {ref_path}: {e}")
+        return None
+
+    # Handle internal references
+    if ref_path.startswith("#/"):
+        # Remove the leading "#/"
+        path_parts = ref_path[2:].split("/")
+
+        # Navigate to the referenced object
+        obj = sw_dict
+        for part in path_parts:
+            if part in obj:
+                obj = obj[part]
+            else:
+                logger.warning(f"Schema reference not found: {ref_path}")
+                return None
+        return obj
+
+    # Handle relative references (less common)
+    logger.warning(f"Unsupported schema reference format: {ref_path}")
+    return None
+
+
+def _handle_schema_reference(
+    schema_obj: dict, sw_dict: dict
+) -> Tuple[List[str], Dict[str, str]]:
+    """
+    Handle $ref references in schema objects.
+
+    Resolves schema references (both internal #/components/schemas/ and external URLs)
+    and recursively extracts fields and descriptions from the referenced schema.
+
+    Args:
+        schema_obj: Schema object containing $ref
+        sw_dict: Full swagger/OpenAPI dictionary for reference resolution
+
+    Returns:
+        Tuple of (fields, descriptions) from the referenced schema
+    """
+    resolved_schema = resolve_schema_reference(schema_obj["$ref"], sw_dict)
+    if resolved_schema:
+        return extract_fields_and_descriptions_from_schema(resolved_schema, sw_dict)
+    return [], {}
+
+
+def _handle_schema_inheritance(
+    schema_obj: dict, sw_dict: dict, inheritance_type: str
+) -> Tuple[List[str], Dict[str, str]]:
+    """
+    Handle schema inheritance (allOf, oneOf, anyOf).
+
+    - allOf: Merges all schemas (combines fields and descriptions)
+    - oneOf/anyOf: Chooses the first valid schema with fields
+
+    Args:
+        schema_obj: Schema object containing inheritance keywords
+        sw_dict: Full swagger/OpenAPI dictionary for reference resolution
+        inheritance_type: Type of inheritance ("allOf", "oneOf", or "anyOf")
+
+    Returns:
+        Tuple of (fields, descriptions) from the inherited schemas
+    """
+    fields = []
+    descriptions = {}
+
+    for sub_schema in schema_obj[inheritance_type]:
+        sub_fields, sub_descriptions = extract_fields_and_descriptions_from_schema(
+            sub_schema, sw_dict
+        )
+
+        if inheritance_type == "allOf":
+            # Merge all schemas in allOf
+            fields.extend(sub_fields)
+            descriptions.update(sub_descriptions)
+        else:
+            # For oneOf/anyOf, choose the first valid schema
+            if sub_fields:
+                return sub_fields, sub_descriptions
+
+    return fields, descriptions
+
+
+def _handle_object_properties(
+    schema_obj: dict, sw_dict: dict
+) -> Tuple[List[str], Dict[str, str]]:
+    """
+    Handle object types with properties.
+
+    Extracts fields and descriptions from object properties, handling nested objects
+    and propagating descriptions to nested field paths.
+
+    Args:
+        schema_obj: Object schema with properties
+        sw_dict: Full swagger/OpenAPI dictionary for reference resolution
+
+    Returns:
+        Tuple of (fields, descriptions) from object properties
+    """
+    fields = []
+    descriptions = {}
+
+    for prop, prop_schema in schema_obj["properties"].items():
+        # Extract description for this property
+        if "description" in prop_schema:
+            descriptions[prop] = prop_schema["description"]
+
+        subfields, sub_descriptions = extract_fields_and_descriptions_from_schema(
+            prop_schema, sw_dict
+        )
+        if subfields and subfields[0]:  # If subfields exist and are not empty
+            for sub in subfields:
+                field_path = f"{prop}.{sub}"
+                fields.append(field_path)
+                # Propagate nested descriptions
+                if sub in sub_descriptions:
+                    descriptions[field_path] = sub_descriptions[sub]
+        else:
+            fields.append(prop)
+
+    return fields, descriptions
+
+
+def _handle_additional_properties(
+    schema_obj: dict, sw_dict: dict
+) -> Tuple[List[str], Dict[str, str]]:
+    """
+    Handle additionalProperties (dynamic properties).
+
+    Extracts fields for schemas that allow additional properties beyond those explicitly defined.
+    Supports both boolean (true/false) and schema-based additionalProperties.
+
+    Args:
+        schema_obj: Object schema with additionalProperties
+        sw_dict: Full swagger/OpenAPI dictionary for reference resolution
+
+    Returns:
+        Tuple of (fields, descriptions) for additional properties
+    """
+    fields = []
+    descriptions = {}
+
+    additional_schema = schema_obj["additionalProperties"]
+    if isinstance(additional_schema, dict):
+        # Extract the type of additional properties
+        additional_fields, additional_descriptions = (
+            extract_fields_and_descriptions_from_schema(additional_schema, sw_dict)
+        )
+        if additional_fields:
+            fields.append("additionalProperties")
+        else:
+            fields.append("additionalProperties")
+        # Add description if available
+        if "description" in additional_schema:
+            descriptions["additionalProperties"] = additional_schema["description"]
+    else:
+        # additionalProperties: true means any type is allowed
+        fields.append("additionalProperties")
+
+    return fields, descriptions
+
+
+def _handle_pattern_properties(
+    schema_obj: dict, sw_dict: dict
+) -> Tuple[List[str], Dict[str, str]]:
+    """
+    Handle patternProperties (regex-based properties).
+
+    Extracts fields for properties that match specific regex patterns.
+    Creates field names like "patternProperties[regex_pattern]".
+
+    Args:
+        schema_obj: Object schema with patternProperties
+        sw_dict: Full swagger/OpenAPI dictionary for reference resolution
+
+    Returns:
+        Tuple of (fields, descriptions) for pattern properties
+    """
+    fields = []
+    descriptions = {}
+
+    for pattern, pattern_schema in schema_obj["patternProperties"].items():
+        pattern_fields, pattern_descriptions = (
+            extract_fields_and_descriptions_from_schema(pattern_schema, sw_dict)
+        )
+        pattern_key = f"patternProperties[{pattern}]"
+        if pattern_fields:
+            fields.append(pattern_key)
+        else:
+            fields.append(pattern_key)
+        # Add description if available
+        if "description" in pattern_schema:
+            descriptions[pattern_key] = pattern_schema["description"]
+
+    return fields, descriptions
+
+
+def _handle_array_types(
+    schema_obj: dict, sw_dict: dict
+) -> Tuple[List[str], Dict[str, str]]:
+    """
+    Handle array types.
+
+    Extracts fields from array items and creates field paths with "[]->" prefix
+    to indicate array elements (e.g., "[]->field_name").
+
+    Args:
+        schema_obj: Array schema with items
+        sw_dict: Full swagger/OpenAPI dictionary for reference resolution
+
+    Returns:
+        Tuple of (fields, descriptions) from array items
+    """
+    fields = []
+    descriptions = {}
+
+    subfields, sub_descriptions = extract_fields_and_descriptions_from_schema(
+        schema_obj["items"], sw_dict
+    )
+    for sub in subfields:
+        if sub:  # Only add if subfield is not empty
+            field_path = f"[]->{sub}"
+            fields.append(field_path)
+            # Propagate nested descriptions
+            if sub in sub_descriptions:
+                descriptions[field_path] = sub_descriptions[sub]
+        else:
+            fields.append("[]")
+
+    return fields, descriptions
+
+
+def extract_fields_and_descriptions_from_schema(
+    schema_obj: dict, sw_dict: dict
+) -> Tuple[List[str], Dict[str, str]]:
+    """
+    Recursively extract field paths and descriptions from a schema object.
+    Handles $ref, objects, arrays, primitives, and schema inheritance.
+    Supports both OpenAPI 3.x (components.schemas) and Swagger 2.0 (definitions).
+    Returns a tuple of (fields, descriptions).
+    """
+    # Handle $ref references
+    if "$ref" in schema_obj:
+        return _handle_schema_reference(schema_obj, sw_dict)
+
+    # Handle schema inheritance (allOf, oneOf, anyOf)
+    for inheritance_type in ["allOf", "oneOf", "anyOf"]:
+        if inheritance_type in schema_obj:
+            return _handle_schema_inheritance(schema_obj, sw_dict, inheritance_type)
+
+    # Handle object types with properties
+    if schema_obj.get("type") == "object" and "properties" in schema_obj:
+        fields, descriptions = _handle_object_properties(schema_obj, sw_dict)
+
+        # Handle additionalProperties (dynamic properties)
+        if "additionalProperties" in schema_obj:
+            add_fields, add_descriptions = _handle_additional_properties(
+                schema_obj, sw_dict
+            )
+            fields.extend(add_fields)
+            descriptions.update(add_descriptions)
+
+        # Handle patternProperties (regex-based properties)
+        if "patternProperties" in schema_obj:
+            pattern_fields, pattern_descriptions = _handle_pattern_properties(
+                schema_obj, sw_dict
+            )
+            fields.extend(pattern_fields)
+            descriptions.update(pattern_descriptions)
+
+        return fields, descriptions
+
+    # Handle array types
+    elif schema_obj.get("type") == "array" and "items" in schema_obj:
+        return _handle_array_types(schema_obj, sw_dict)
+
+    # Handle primitive types
+    else:
+        # For primitive types, return empty string to indicate leaf field
+        return [""], {}
+
+
+def extract_fields_from_schema(schema_obj: dict, sw_dict: dict) -> List[str]:
+    """
+    Backward compatibility function that extracts only fields from schema.
+    Use extract_fields_and_descriptions_from_schema for both fields and descriptions.
+    """
+    fields, _ = extract_fields_and_descriptions_from_schema(schema_obj, sw_dict)
+    return fields
+
+
+def _build_example_from_ref(schema_obj: dict, sw_dict: dict) -> Union[dict, list, Any]:
+    """
+    Build example from schema reference.
+
+    Resolves $ref references and recursively builds examples from the referenced schema.
+
+    Args:
+        schema_obj: Schema object containing $ref
+        sw_dict: Full swagger/OpenAPI dictionary for reference resolution
+
+    Returns:
+        Example data from the referenced schema
+    """
+    resolved_schema = resolve_schema_reference(schema_obj["$ref"], sw_dict)
+    if resolved_schema:
+        return build_example_from_schema(resolved_schema, sw_dict)
+    return {}
+
+
+def _build_example_from_inheritance(
+    schema_obj: dict, sw_dict: dict, inheritance_type: str
+) -> Union[dict, list, Any]:
+    """
+    Build example from schema inheritance (allOf, oneOf, anyOf).
+
+    - allOf: Merges examples from all schemas
+    - oneOf/anyOf: Chooses the first valid example
+
+    Args:
+        schema_obj: Schema object with inheritance keywords
+        sw_dict: Full swagger/OpenAPI dictionary for reference resolution
+        inheritance_type: Type of inheritance ("allOf", "oneOf", or "anyOf")
+
+    Returns:
+        Example data from inherited schemas
+    """
+    if inheritance_type == "allOf":
+        # Merge all schemas in allOf
+        example = {}
+        for sub_schema in schema_obj["allOf"]:
+            sub_example = build_example_from_schema(sub_schema, sw_dict)
+            # Only update if sub_example is a dict
+            if isinstance(sub_example, dict):
+                example.update(sub_example)
+        return example
+    else:
+        # For oneOf/anyOf, choose the first valid schema
+        for sub_schema in schema_obj[inheritance_type]:
+            sub_example = build_example_from_schema(sub_schema, sw_dict)
+            if sub_example:
+                return sub_example
+        return {}
+
+
+def _build_example_from_object(
+    schema_obj: dict, sw_dict: dict
+) -> Union[dict, list, Any]:
+    """
+    Build example from object schema with properties.
+
+    Extracts examples from object properties, handling nested objects,
+    additionalProperties, and patternProperties.
+
+    Args:
+        schema_obj: Object schema with properties
+        sw_dict: Full swagger/OpenAPI dictionary for reference resolution
+
+    Returns:
+        Example data from object properties
+    """
+    example = {}
+
+    # Handle regular properties
+    for prop, prop_schema in schema_obj["properties"].items():
+        # Prefer 'example', then 'examples', then 'default'
+        if "example" in prop_schema:
+            example[prop] = prop_schema["example"]
+        elif "examples" in prop_schema and isinstance(prop_schema["examples"], list):
+            example[prop] = prop_schema["examples"][0]
+        elif "default" in prop_schema:
+            example[prop] = prop_schema["default"]
+        else:
+            # Recursively build example for nested objects
+            if prop_schema.get("type") == "object":
+                example[prop] = build_example_from_schema(prop_schema, sw_dict)
+            else:
+                example[prop] = None
+
+    # Handle additionalProperties (dynamic properties)
+    if "additionalProperties" in schema_obj:
+        additional_schema = schema_obj["additionalProperties"]
+        if isinstance(additional_schema, dict):
+            # Build example for additional properties
+            additional_example = build_example_from_schema(additional_schema, sw_dict)
+            example["additionalProperty1"] = additional_example
+        else:
+            # additionalProperties: true means any type is allowed
+            example["additionalProperty1"] = "example_value"
+
+    # Handle patternProperties (regex-based properties)
+    if "patternProperties" in schema_obj:
+        for pattern, pattern_schema in schema_obj["patternProperties"].items():
+            pattern_example = build_example_from_schema(pattern_schema, sw_dict)
+            # Use a simple key that matches the pattern
+            example_key = f"pattern_{pattern.replace('.*', 'example')}"
+            example[example_key] = pattern_example
+
+    return example
+
+
+def _build_example_from_array(schema_obj: dict, sw_dict: dict) -> Union[list, Any]:
+    """
+    Build example from array schema.
+
+    Creates an array with one example item from the array's item schema.
+
+    Args:
+        schema_obj: Array schema with items
+        sw_dict: Full swagger/OpenAPI dictionary for reference resolution
+
+    Returns:
+        Example array with one item
+    """
+    item_example = build_example_from_schema(schema_obj["items"], sw_dict)
+    return [item_example] if item_example else []
+
+
+def _build_example_from_primitive(schema_obj: dict) -> Any:
+    """
+    Build example from primitive type schema.
+
+    Extracts example, examples, or default values from primitive schemas.
+
+    Args:
+        schema_obj: Primitive schema object
+
+    Returns:
+        Example value for the primitive type
+    """
+    if "example" in schema_obj:
+        return schema_obj["example"]
+    elif "examples" in schema_obj and isinstance(schema_obj["examples"], list):
+        return schema_obj["examples"][0]
+    elif "default" in schema_obj:
+        return schema_obj["default"]
+    else:
+        return None
+
+
+def build_example_from_schema(
+    schema_obj: dict, sw_dict: dict
+) -> Union[dict, list, Any]:
+    """
+    Build a sample object from schema examples or defaults.
+    Supports both OpenAPI 3.x (components.schemas) and Swagger 2.0 (definitions).
+    Handles schema inheritance (allOf, oneOf, anyOf).
+
+    Args:
+        schema_obj: Schema object to build example from
+        sw_dict: Full swagger/OpenAPI dictionary for reference resolution
+
+    Returns:
+        Example data matching the schema structure (dict for objects, list for arrays, Any for primitives)
+    """
+    # Handle $ref references
+    if "$ref" in schema_obj:
+        return _build_example_from_ref(schema_obj, sw_dict)
+
+    # Handle schema inheritance (allOf, oneOf, anyOf)
+    for inheritance_type in ["allOf", "oneOf", "anyOf"]:
+        if inheritance_type in schema_obj:
+            return _build_example_from_inheritance(
+                schema_obj, sw_dict, inheritance_type
+            )
+
+    # Handle object types with properties
+    if schema_obj.get("type") == "object" and "properties" in schema_obj:
+        return _build_example_from_object(schema_obj, sw_dict)
+
+    # Handle array types
+    elif schema_obj.get("type") == "array" and "items" in schema_obj:
+        return _build_example_from_array(schema_obj, sw_dict)
+
+    # Handle primitive types
+    else:
+        return _build_example_from_primitive(schema_obj)
+
+
+def is_schema_sufficient(schema_obj: dict, sw_dict: dict) -> bool:
+    """
+    Check if a schema provides enough detail to extract meaningful field information.
+    Returns True if the schema is detailed enough, False if it's too generic.
+    Supports both OpenAPI 3.x (components.schemas) and Swagger 2.0 (definitions).
+    Handles schema inheritance (allOf, oneOf, anyOf).
+    """
+    # Handle $ref references
+    if "$ref" in schema_obj:
+        resolved_schema = resolve_schema_reference(schema_obj["$ref"], sw_dict)
+        if resolved_schema:
+            return is_schema_sufficient(resolved_schema, sw_dict)
+        return False
+
+    # Handle schema inheritance (allOf, oneOf, anyOf)
+    if "allOf" in schema_obj:
+        # All schemas in allOf must be sufficient
+        for sub_schema in schema_obj["allOf"]:
+            if not is_schema_sufficient(sub_schema, sw_dict):
+                return False
+        return True
+
+    if "oneOf" in schema_obj:
+        # At least one schema in oneOf must be sufficient
+        for sub_schema in schema_obj["oneOf"]:
+            if is_schema_sufficient(sub_schema, sw_dict):
+                return True
+        return False
+
+    if "anyOf" in schema_obj:
+        # At least one schema in anyOf must be sufficient
+        for sub_schema in schema_obj["anyOf"]:
+            if is_schema_sufficient(sub_schema, sw_dict):
+                return True
+        return False
+
+    # If it's an object with properties, it's sufficient
+    if schema_obj.get("type") == "object" and "properties" in schema_obj:
+        return True
+
+    # If it's an array with items, check if items are sufficient
+    if schema_obj.get("type") == "array" and "items" in schema_obj:
+        return is_schema_sufficient(schema_obj["items"], sw_dict)
+
+    # If it's just a generic object type without properties, it's not sufficient
+    if schema_obj.get("type") == "object" and "properties" not in schema_obj:
+        return False
+
+    # For primitive types, it's sufficient
+    return True
+
+
+def check_for_api_example_data(
+    base_res: dict, key: str, sw_dict: Optional[dict] = None
+) -> dict:
+    """
+    Try to determine if example data is defined for the endpoint, and return it.
+    Prefers schema over examples, and falls back to examples if schema is insufficient.
+    Handles both OpenAPI 3.x and Swagger 2.0 formats.
     """
     data = {}
+
+    # Handle OpenAPI 3.x format (content.application.json.schema)
     if "content" in base_res:
         res_cont = base_res["content"]
         if "application/json" in res_cont:
+            # 1. First, try to use the schema if it's detailed enough
+            schema = res_cont["application/json"].get("schema")
+            if schema and sw_dict is not None and is_schema_sufficient(schema, sw_dict):
+                # Extract fields and descriptions from schema
+                schema_fields, schema_descriptions = (
+                    extract_fields_and_descriptions_from_schema(schema, sw_dict)
+                )
+                if schema_fields:
+                    # Build example from schema if possible
+                    example_from_schema = build_example_from_schema(schema, sw_dict)
+                    return {
+                        "_schema_fields": schema_fields,
+                        "_schema_descriptions": schema_descriptions,
+                        "_example_data": example_from_schema,
+                    }
+
+            # 2. Fallback to response-level examples
             ex_field = None
             if "example" in res_cont["application/json"]:
                 ex_field = "example"
@@ -206,6 +776,25 @@ def check_for_api_example_data(base_res: dict, key: str) -> dict:
                 )
         elif "text/csv" in res_cont:
             data = res_cont["text/csv"]["schema"]
+
+    # Handle Swagger 2.0 format (schema directly under response)
+    elif "schema" in base_res:
+        schema = base_res["schema"]
+        if schema and sw_dict is not None and is_schema_sufficient(schema, sw_dict):
+            # Extract fields and descriptions from schema
+            schema_fields, schema_descriptions = (
+                extract_fields_and_descriptions_from_schema(schema, sw_dict)
+            )
+            if schema_fields:
+                # Build example from schema if possible
+                example_from_schema = build_example_from_schema(schema, sw_dict)
+                return {
+                    "_schema_fields": schema_fields,
+                    "_schema_descriptions": schema_descriptions,
+                    "_example_data": example_from_schema,
+                }
+
+    # Handle legacy examples format
     elif "examples" in base_res:
         data = base_res["examples"]["application/json"]
 
@@ -409,10 +998,16 @@ def get_tok(
 
 
 def set_metadata(
-    dataset_name: str, fields: List, platform: str = "api"
+    dataset_name: str,
+    fields: List,
+    descriptions: Optional[Dict[str, str]] = None,
+    platform: str = "api",
 ) -> SchemaMetadata:
     canonical_schema: List[SchemaField] = []
     seen_paths = set()
+
+    if descriptions is None:
+        descriptions = {}
 
     # Process all flattened fields
     for field_path in fields:
@@ -427,7 +1022,7 @@ def set_metadata(
                     fieldPath=ancestor_path,
                     nativeDataType="object",  # OpenAPI term for struct/record
                     type=SchemaFieldDataTypeClass(type=RecordTypeClass()),
-                    description="",
+                    description=descriptions.get(ancestor_path, ""),
                     recursive=False,
                 )
                 canonical_schema.append(struct_field)
@@ -440,7 +1035,7 @@ def set_metadata(
                 fieldPath=field_path,
                 nativeDataType="str",  # Keeping `str` for backwards compatability, ideally this is the correct type
                 type=SchemaFieldDataTypeClass(type=StringTypeClass()),
-                description="",
+                description=descriptions.get(field_path, ""),
                 recursive=False,
             )
             canonical_schema.append(leaf_field)

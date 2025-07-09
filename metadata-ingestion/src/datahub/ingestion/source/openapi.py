@@ -324,15 +324,36 @@ class APISource(Source, ABC):
 
             # Handle schema metadata if available
             if "data" in endpoint_dets:
-                # we are lucky! data is defined in the swagger for this endpoint
-                schema_metadata = set_metadata(dataset_name, endpoint_dets["data"])
-                wu = MetadataWorkUnit(
-                    id=f"{dataset_name}-schema",
-                    mcp=MetadataChangeProposalWrapper(
-                        entityUrn=dataset_urn, aspect=schema_metadata
-                    ),
-                )
-                yield wu
+                # Check if we have schema-based data or example-based data
+                if (
+                    isinstance(endpoint_dets["data"], dict)
+                    and "_schema_fields" in endpoint_dets["data"]
+                ):
+                    # Use schema-based fields with descriptions
+                    schema_fields = endpoint_dets["data"]["_schema_fields"]
+                    schema_descriptions = endpoint_dets["data"].get(
+                        "_schema_descriptions", {}
+                    )
+                    schema_metadata = set_metadata(
+                        dataset_name, schema_fields, schema_descriptions
+                    )
+                    wu = MetadataWorkUnit(
+                        id=f"{dataset_name}-schema",
+                        mcp=MetadataChangeProposalWrapper(
+                            entityUrn=dataset_urn, aspect=schema_metadata
+                        ),
+                    )
+                    yield wu
+                else:
+                    # Use example-based data (existing logic)
+                    schema_metadata = set_metadata(dataset_name, endpoint_dets["data"])
+                    wu = MetadataWorkUnit(
+                        id=f"{dataset_name}-schema",
+                        mcp=MetadataChangeProposalWrapper(
+                            entityUrn=dataset_urn, aspect=schema_metadata
+                        ),
+                    )
+                    yield wu
             elif endpoint_dets["method"] != "get":
                 self.report.report_warning(
                     title="Failed to Extract Endpoint Metadata",
