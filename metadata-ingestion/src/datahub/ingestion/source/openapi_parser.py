@@ -236,9 +236,16 @@ def _handle_schema_reference(
     Returns:
         Tuple of (fields, descriptions) from the referenced schema
     """
+    logger.debug(f"Handling schema reference: {schema_obj.get('$ref', 'unknown')}")
     resolved_schema = resolve_schema_reference(schema_obj["$ref"], sw_dict)
     if resolved_schema:
+        logger.debug(
+            "Successfully resolved schema reference, extracting fields and descriptions"
+        )
         return extract_fields_and_descriptions_from_schema(resolved_schema, sw_dict)
+    logger.debug(
+        f"Failed to resolve schema reference: {schema_obj.get('$ref', 'unknown')}"
+    )
     return [], {}
 
 
@@ -259,10 +266,16 @@ def _handle_schema_inheritance(
     Returns:
         Tuple of (fields, descriptions) from the inherited schemas
     """
+    logger.debug(
+        f"Handling schema inheritance: {inheritance_type} with {len(schema_obj[inheritance_type])} schemas"
+    )
     fields = []
     descriptions = {}
 
-    for sub_schema in schema_obj[inheritance_type]:
+    for i, sub_schema in enumerate(schema_obj[inheritance_type]):
+        logger.debug(
+            f"Processing {inheritance_type} schema {i + 1}/{len(schema_obj[inheritance_type])}"
+        )
         sub_fields, sub_descriptions = extract_fields_and_descriptions_from_schema(
             sub_schema, sw_dict
         )
@@ -271,11 +284,18 @@ def _handle_schema_inheritance(
             # Merge all schemas in allOf
             fields.extend(sub_fields)
             descriptions.update(sub_descriptions)
+            logger.debug(f"allOf: Added {len(sub_fields)} fields from schema {i + 1}")
         else:
             # For oneOf/anyOf, choose the first valid schema
             if sub_fields:
+                logger.debug(
+                    f"{inheritance_type}: Found valid schema with {len(sub_fields)} fields"
+                )
                 return sub_fields, sub_descriptions
 
+    logger.debug(
+        f"{inheritance_type}: Final result - {len(fields)} fields, {len(descriptions)} descriptions"
+    )
     return fields, descriptions
 
 
@@ -295,13 +315,20 @@ def _handle_object_properties(
     Returns:
         Tuple of (fields, descriptions) from object properties
     """
+    logger.debug(
+        f"Handling object properties: {len(schema_obj['properties'])} properties"
+    )
     fields = []
     descriptions = {}
 
     for prop, prop_schema in schema_obj["properties"].items():
+        logger.debug(f"Processing property: {prop}")
         # Extract description for this property
         if "description" in prop_schema:
             descriptions[prop] = prop_schema["description"]
+            logger.debug(
+                f"Added description for {prop}: {prop_schema['description'][:50]}..."
+            )
 
         subfields, sub_descriptions = extract_fields_and_descriptions_from_schema(
             prop_schema, sw_dict
@@ -313,9 +340,14 @@ def _handle_object_properties(
                 # Propagate nested descriptions
                 if sub in sub_descriptions:
                     descriptions[field_path] = sub_descriptions[sub]
+            logger.debug(f"Added {len(subfields)} nested fields for property {prop}")
         else:
             fields.append(prop)
+            logger.debug(f"Added simple field: {prop}")
 
+    logger.debug(
+        f"Object properties result: {len(fields)} fields, {len(descriptions)} descriptions"
+    )
     return fields, descriptions
 
 
@@ -335,6 +367,7 @@ def _handle_additional_properties(
     Returns:
         Tuple of (fields, descriptions) for additional properties
     """
+    logger.debug("Handling additionalProperties")
     fields = []
     descriptions = {}
 
@@ -351,9 +384,13 @@ def _handle_additional_properties(
         # Add description if available
         if "description" in additional_schema:
             descriptions["additionalProperties"] = additional_schema["description"]
+        logger.debug(
+            f"Schema-based additionalProperties: {len(additional_fields)} fields"
+        )
     else:
         # additionalProperties: true means any type is allowed
         fields.append("additionalProperties")
+        logger.debug("Boolean additionalProperties: true")
 
     return fields, descriptions
 
@@ -374,10 +411,14 @@ def _handle_pattern_properties(
     Returns:
         Tuple of (fields, descriptions) for pattern properties
     """
+    logger.debug(
+        f"Handling patternProperties: {len(schema_obj['patternProperties'])} patterns"
+    )
     fields = []
     descriptions = {}
 
     for pattern, pattern_schema in schema_obj["patternProperties"].items():
+        logger.debug(f"Processing pattern: {pattern}")
         pattern_fields, pattern_descriptions = (
             extract_fields_and_descriptions_from_schema(pattern_schema, sw_dict)
         )
@@ -389,6 +430,7 @@ def _handle_pattern_properties(
         # Add description if available
         if "description" in pattern_schema:
             descriptions[pattern_key] = pattern_schema["description"]
+        logger.debug(f"Pattern {pattern}: {len(pattern_fields)} fields")
 
     return fields, descriptions
 
@@ -409,6 +451,7 @@ def _handle_array_types(
     Returns:
         Tuple of (fields, descriptions) from array items
     """
+    logger.debug("Handling array type")
     fields = []
     descriptions = {}
 
@@ -422,9 +465,12 @@ def _handle_array_types(
             # Propagate nested descriptions
             if sub in sub_descriptions:
                 descriptions[field_path] = sub_descriptions[sub]
+            logger.debug(f"Added array field: {field_path}")
         else:
             fields.append("[]")
+            logger.debug("Added empty array field: []")
 
+    logger.debug(f"Array result: {len(fields)} fields")
     return fields, descriptions
 
 
@@ -437,21 +483,31 @@ def extract_fields_and_descriptions_from_schema(
     Supports both OpenAPI 3.x (components.schemas) and Swagger 2.0 (definitions).
     Returns a tuple of (fields, descriptions).
     """
+    logger.debug(
+        f"Extracting fields from schema type: {schema_obj.get('type', 'unknown')}"
+    )
+
     # Handle $ref references
     if "$ref" in schema_obj:
+        logger.debug("Schema contains $ref, delegating to reference handler")
         return _handle_schema_reference(schema_obj, sw_dict)
 
     # Handle schema inheritance (allOf, oneOf, anyOf)
     for inheritance_type in ["allOf", "oneOf", "anyOf"]:
         if inheritance_type in schema_obj:
+            logger.debug(
+                f"Schema contains {inheritance_type}, delegating to inheritance handler"
+            )
             return _handle_schema_inheritance(schema_obj, sw_dict, inheritance_type)
 
     # Handle object types with properties
     if schema_obj.get("type") == "object" and "properties" in schema_obj:
+        logger.debug("Schema is object with properties, delegating to object handler")
         fields, descriptions = _handle_object_properties(schema_obj, sw_dict)
 
         # Handle additionalProperties (dynamic properties)
         if "additionalProperties" in schema_obj:
+            logger.debug("Object has additionalProperties, handling them")
             add_fields, add_descriptions = _handle_additional_properties(
                 schema_obj, sw_dict
             )
@@ -460,20 +516,26 @@ def extract_fields_and_descriptions_from_schema(
 
         # Handle patternProperties (regex-based properties)
         if "patternProperties" in schema_obj:
+            logger.debug("Object has patternProperties, handling them")
             pattern_fields, pattern_descriptions = _handle_pattern_properties(
                 schema_obj, sw_dict
             )
             fields.extend(pattern_fields)
             descriptions.update(pattern_descriptions)
 
+        logger.debug(
+            f"Object extraction complete: {len(fields)} fields, {len(descriptions)} descriptions"
+        )
         return fields, descriptions
 
     # Handle array types
     elif schema_obj.get("type") == "array" and "items" in schema_obj:
+        logger.debug("Schema is array, delegating to array handler")
         return _handle_array_types(schema_obj, sw_dict)
 
     # Handle primitive types
     else:
+        logger.debug("Schema is primitive type, returning empty field")
         # For primitive types, return empty string to indicate leaf field
         return [""], {}
 
@@ -500,9 +562,16 @@ def _build_example_from_ref(schema_obj: dict, sw_dict: dict) -> Union[dict, list
     Returns:
         Example data from the referenced schema
     """
+    logger.debug(
+        f"Building example from reference: {schema_obj.get('$ref', 'unknown')}"
+    )
     resolved_schema = resolve_schema_reference(schema_obj["$ref"], sw_dict)
     if resolved_schema:
+        logger.debug(
+            "Successfully resolved reference, building example from resolved schema"
+        )
         return build_example_from_schema(resolved_schema, sw_dict)
+    logger.debug("Failed to resolve reference, returning empty dict")
     return {}
 
 
@@ -523,21 +592,33 @@ def _build_example_from_inheritance(
     Returns:
         Example data from inherited schemas
     """
+    logger.debug(f"Building example from {inheritance_type} inheritance")
     if inheritance_type == "allOf":
         # Merge all schemas in allOf
         example = {}
-        for sub_schema in schema_obj["allOf"]:
+        for i, sub_schema in enumerate(schema_obj["allOf"]):
+            logger.debug(f"Processing allOf schema {i + 1}/{len(schema_obj['allOf'])}")
             sub_example = build_example_from_schema(sub_schema, sw_dict)
             # Only update if sub_example is a dict
             if isinstance(sub_example, dict):
                 example.update(sub_example)
+                logger.debug(
+                    f"Updated example with {len(sub_example)} keys from schema {i + 1}"
+                )
         return example
     else:
         # For oneOf/anyOf, choose the first valid schema
-        for sub_schema in schema_obj[inheritance_type]:
+        for i, sub_schema in enumerate(schema_obj[inheritance_type]):
+            logger.debug(
+                f"Trying {inheritance_type} schema {i + 1}/{len(schema_obj[inheritance_type])}"
+            )
             sub_example = build_example_from_schema(sub_schema, sw_dict)
             if sub_example:
+                logger.debug(
+                    f"Found valid example in {inheritance_type} schema {i + 1}"
+                )
                 return sub_example
+        logger.debug(f"No valid example found in {inheritance_type} schemas")
         return {}
 
 
@@ -557,43 +638,63 @@ def _build_example_from_object(
     Returns:
         Example data from object properties
     """
+    logger.debug(
+        f"Building example from object with {len(schema_obj['properties'])} properties"
+    )
     example = {}
 
     # Handle regular properties
     for prop, prop_schema in schema_obj["properties"].items():
+        logger.debug(f"Processing property: {prop}")
         # Prefer 'example', then 'examples', then 'default'
         if "example" in prop_schema:
             example[prop] = prop_schema["example"]
+            logger.debug(f"Using example for {prop}: {prop_schema['example']}")
         elif "examples" in prop_schema and isinstance(prop_schema["examples"], list):
             example[prop] = prop_schema["examples"][0]
+            logger.debug(
+                f"Using first example for {prop}: {prop_schema['examples'][0]}"
+            )
         elif "default" in prop_schema:
             example[prop] = prop_schema["default"]
+            logger.debug(f"Using default for {prop}: {prop_schema['default']}")
         else:
             # Recursively build example for nested objects
             if prop_schema.get("type") == "object":
+                logger.debug(f"Building nested example for object property: {prop}")
                 example[prop] = build_example_from_schema(prop_schema, sw_dict)
             else:
                 example[prop] = None
+                logger.debug(f"Setting {prop} to None (no example/default)")
 
     # Handle additionalProperties (dynamic properties)
     if "additionalProperties" in schema_obj:
+        logger.debug("Handling additionalProperties")
         additional_schema = schema_obj["additionalProperties"]
         if isinstance(additional_schema, dict):
             # Build example for additional properties
             additional_example = build_example_from_schema(additional_schema, sw_dict)
             example["additionalProperty1"] = additional_example
+            logger.debug("Added additionalProperty1 example")
         else:
             # additionalProperties: true means any type is allowed
             example["additionalProperty1"] = "example_value"
+            logger.debug("Added boolean additionalProperty1 example")
 
     # Handle patternProperties (regex-based properties)
     if "patternProperties" in schema_obj:
+        logger.debug(
+            f"Handling {len(schema_obj['patternProperties'])} patternProperties"
+        )
         for pattern, pattern_schema in schema_obj["patternProperties"].items():
+            logger.debug(f"Processing pattern: {pattern}")
             pattern_example = build_example_from_schema(pattern_schema, sw_dict)
             # Use a simple key that matches the pattern
             example_key = f"pattern_{pattern.replace('.*', 'example')}"
             example[example_key] = pattern_example
+            logger.debug(f"Added pattern example: {example_key}")
 
+    logger.debug(f"Object example complete: {len(example)} properties")
     return example
 
 
@@ -610,8 +711,11 @@ def _build_example_from_array(schema_obj: dict, sw_dict: dict) -> Union[list, An
     Returns:
         Example array with one item
     """
+    logger.debug("Building example from array schema")
     item_example = build_example_from_schema(schema_obj["items"], sw_dict)
-    return [item_example] if item_example else []
+    result = [item_example] if item_example else []
+    logger.debug(f"Array example complete: {len(result)} items")
+    return result
 
 
 def _build_example_from_primitive(schema_obj: dict) -> Any:
@@ -626,13 +730,20 @@ def _build_example_from_primitive(schema_obj: dict) -> Any:
     Returns:
         Example value for the primitive type
     """
+    logger.debug(
+        f"Building example from primitive type: {schema_obj.get('type', 'unknown')}"
+    )
     if "example" in schema_obj:
+        logger.debug(f"Using example: {schema_obj['example']}")
         return schema_obj["example"]
     elif "examples" in schema_obj and isinstance(schema_obj["examples"], list):
+        logger.debug(f"Using first example: {schema_obj['examples'][0]}")
         return schema_obj["examples"][0]
     elif "default" in schema_obj:
+        logger.debug(f"Using default: {schema_obj['default']}")
         return schema_obj["default"]
     else:
+        logger.debug("No example, examples, or default found, returning None")
         return None
 
 
@@ -651,27 +762,38 @@ def build_example_from_schema(
     Returns:
         Example data matching the schema structure (dict for objects, list for arrays, Any for primitives)
     """
+    logger.debug(
+        f"Building example from schema type: {schema_obj.get('type', 'unknown')}"
+    )
+
     # Handle $ref references
     if "$ref" in schema_obj:
+        logger.debug("Schema contains $ref, delegating to reference handler")
         return _build_example_from_ref(schema_obj, sw_dict)
 
     # Handle schema inheritance (allOf, oneOf, anyOf)
     for inheritance_type in ["allOf", "oneOf", "anyOf"]:
         if inheritance_type in schema_obj:
+            logger.debug(
+                f"Schema contains {inheritance_type}, delegating to inheritance handler"
+            )
             return _build_example_from_inheritance(
                 schema_obj, sw_dict, inheritance_type
             )
 
     # Handle object types with properties
     if schema_obj.get("type") == "object" and "properties" in schema_obj:
+        logger.debug("Schema is object with properties, delegating to object handler")
         return _build_example_from_object(schema_obj, sw_dict)
 
     # Handle array types
     elif schema_obj.get("type") == "array" and "items" in schema_obj:
+        logger.debug("Schema is array, delegating to array handler")
         return _build_example_from_array(schema_obj, sw_dict)
 
     # Handle primitive types
     else:
+        logger.debug("Schema is primitive type, delegating to primitive handler")
         return _build_example_from_primitive(schema_obj)
 
 
@@ -735,15 +857,18 @@ def check_for_api_example_data(
     Prefers schema over examples, and falls back to examples if schema is insufficient.
     Handles both OpenAPI 3.x and Swagger 2.0 formats.
     """
+    logger.debug(f"Checking for API example data for endpoint: {key}")
     data = {}
 
     # Handle OpenAPI 3.x format (content.application.json.schema)
     if "content" in base_res:
+        logger.debug("Processing OpenAPI 3.x format")
         res_cont = base_res["content"]
         if "application/json" in res_cont:
             # 1. First, try to use the schema if it's detailed enough
             schema = res_cont["application/json"].get("schema")
             if schema and sw_dict is not None and is_schema_sufficient(schema, sw_dict):
+                logger.debug("Schema is sufficient, extracting fields and descriptions")
                 # Extract fields and descriptions from schema
                 schema_fields, schema_descriptions = (
                     extract_fields_and_descriptions_from_schema(schema, sw_dict)
@@ -751,6 +876,9 @@ def check_for_api_example_data(
                 if schema_fields:
                     # Build example from schema if possible
                     example_from_schema = build_example_from_schema(schema, sw_dict)
+                    logger.debug(
+                        f"Using schema-based data: {len(schema_fields)} fields, {len(schema_descriptions)} descriptions"
+                    )
                     return {
                         "_schema_fields": schema_fields,
                         "_schema_descriptions": schema_descriptions,
@@ -758,6 +886,9 @@ def check_for_api_example_data(
                     }
 
             # 2. Fallback to response-level examples
+            logger.debug(
+                "Schema insufficient or unavailable, checking response-level examples"
+            )
             ex_field = None
             if "example" in res_cont["application/json"]:
                 ex_field = "example"
@@ -767,20 +898,25 @@ def check_for_api_example_data(
             if ex_field:
                 if isinstance(res_cont["application/json"][ex_field], dict):
                     data = res_cont["application/json"][ex_field]
+                    logger.debug("Using response-level example (dict)")
                 elif isinstance(res_cont["application/json"][ex_field], list):
                     # taking the first example
                     data = res_cont["application/json"][ex_field][0]
+                    logger.debug("Using response-level example (list, first item)")
             else:
                 logger.warning(
                     f"Field in swagger file does not give consistent data --- {key}"
                 )
         elif "text/csv" in res_cont:
             data = res_cont["text/csv"]["schema"]
+            logger.debug("Using CSV schema")
 
     # Handle Swagger 2.0 format (schema directly under response)
     elif "schema" in base_res:
+        logger.debug("Processing Swagger 2.0 format")
         schema = base_res["schema"]
         if schema and sw_dict is not None and is_schema_sufficient(schema, sw_dict):
+            logger.debug("Schema is sufficient, extracting fields and descriptions")
             # Extract fields and descriptions from schema
             schema_fields, schema_descriptions = (
                 extract_fields_and_descriptions_from_schema(schema, sw_dict)
@@ -788,6 +924,9 @@ def check_for_api_example_data(
             if schema_fields:
                 # Build example from schema if possible
                 example_from_schema = build_example_from_schema(schema, sw_dict)
+                logger.debug(
+                    f"Using schema-based data: {len(schema_fields)} fields, {len(schema_descriptions)} descriptions"
+                )
                 return {
                     "_schema_fields": schema_fields,
                     "_schema_descriptions": schema_descriptions,
@@ -797,7 +936,9 @@ def check_for_api_example_data(
     # Handle legacy examples format
     elif "examples" in base_res:
         data = base_res["examples"]["application/json"]
+        logger.debug("Using legacy examples format")
 
+    logger.debug(f"Final result: {len(data)} data items")
     return data
 
 
