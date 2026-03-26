@@ -1,4 +1,5 @@
 import json
+import logging
 import pathlib
 import tempfile
 import uuid
@@ -26,8 +27,13 @@ from freezegun import freeze_time
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.client import DatahubClientConfig
+from datahub.metadata.schema_classes import StatusClass
 from datahub.testing.compare_metadata_json import assert_metadata_files_equal
-from datahub_dagster_plugin.client.dagster_generator import DatahubDagsterSourceConfig
+from datahub_dagster_plugin.client.dagster_generator import (
+    DagsterEnvironment,
+    DagsterGenerator,
+    DatahubDagsterSourceConfig,
+)
 from datahub_dagster_plugin.sensors.datahub_sensors import (
     DatahubSensors,
     make_datahub_sensor,
@@ -175,3 +181,35 @@ def test_emit_metadata(mock_emit: Mock, mock_uuid: Mock) -> None:
             ),
             ignore_paths=["root[*]['systemMetadata']['created']"],
         )
+
+
+def test_emit_asset_restores_soft_deleted_entities() -> None:
+    """emit_asset() must emit StatusClass(removed=False) so soft-deleted entities are automatically reinstated on re-ingestion."""
+    config = DatahubDagsterSourceConfig(
+        datahub_client_config=DatahubClientConfig(server="http://localhost:8081"),
+        dagster_url="http://localhost:3000",
+    )
+    generator = DagsterGenerator(
+        logger=logging.getLogger(__name__),
+        config=config,
+        dagster_environment=DagsterEnvironment(repository=None),
+    )
+    mock_graph = Mock()
+
+    generator.emit_asset(
+        graph=mock_graph,
+        asset_key=["my_asset"],
+        description=None,
+        properties=None,
+    )
+
+    emitted_aspects = [
+        call.args[0].aspect
+        for call in mock_graph.emit_mcp.call_args_list
+        if call.args and hasattr(call.args[0], "aspect")
+    ]
+    status_aspects = [a for a in emitted_aspects if isinstance(a, StatusClass)]
+    assert status_aspects, (
+        "emit_asset() should emit a StatusClass aspect to restore soft-deleted entities"
+    )
+    assert status_aspects[0].removed is False
